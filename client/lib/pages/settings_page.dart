@@ -6,6 +6,7 @@ import '../providers.dart';
 import '../services/settings_store.dart';
 import 'config_transfer_panel.dart';
 import 'update_panel.dart';
+import 'webdav_sync_panel.dart';
 
 /// 左侧导航「设置」页。
 ///
@@ -122,7 +123,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
 
               _Card(
                 title: '版本与升级',
-                subtitle: '手动检查 GitHub 发布版本，下载后验证文件完整性。',
+                subtitle: '配置 GitHub 仓库 / 镜像源，启动时自动检查，一键下载校验并升级。',
                 child: UpdatePanel(onQuit: widget.onQuitForUpdate),
               ),
               const SizedBox(height: 16),
@@ -274,6 +275,12 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 title: '配置导入与备份',
                 subtitle: '导入前校验并展示变更，应用时备份原配置。',
                 child: ConfigTransferPanel(onApplied: () => setState(() => _dirty = false)),
+              ),
+              const SizedBox(height: 16),
+              _Card(
+                title: 'WebDAV 数据同步',
+                subtitle: '通过 WebDAV 手动上传或下载所选数据，冲突时逐项确认，不自动覆盖。',
+                child: const WebDavSyncPanel(),
               ),
             ],
           ),

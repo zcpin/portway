@@ -21,6 +21,8 @@
 | 5 | 更多转发模式 | 已完成 | 本地/反向 TCP 转发、SOCKS5 动态代理、引用 SSH 连接组成跳板链；保留现有本地转发默认行为 |
 | 6 | 多实例与工作区 | 已完成 | 展示可用 daemon、选择并记住目标、添加独立配置工作区并启动；切换后重建连接和全部数据状态 |
 | 7 | 版本检查与升级 | 已完成 | 稳定/预发布版本检查、匹配平台产物、下载校验、明确安装方式；支持可回滚的便携升级并保留配置 |
+| 8 | 端口占用查询与检测 | 已完成 | 本机端口占用列表、筛选、结束进程、定位目录、编辑器端口检测 |
+| 9 | GitHub 更新补齐与 WebDAV 数据同步 | 已完成 | 启动自动检查、一键升级、自定义仓库/镜像源；WebDAV 手动上传/下载、用户勾选数据项、冲突逐项确认 |
 
 ## 阶段设计
 
@@ -179,3 +181,12 @@ daemon 在隧道生命周期中记录结构化运行状态，保留 `is_running`
 - 验证通过：Windows Go 全量测试与 vet、`GOOS=linux/darwin go vet`、五个目标平台（windows/amd64、linux/amd64、linux/arm64、darwin/amd64、darwin/arm64）交叉编译；Dart analyze、Flutter 117 项测试。真机端到端验证：起独立 daemon，用真实进程占端口 → 列表命中该进程 → `check` 报占用 → `kill` 成功并返回进程名 → 端口释放、进程退出。
 - 验证边界：Linux/macOS 平台代码在本机无法执行，通过「把纯解析函数复制到 Windows 可运行程序里喂真实格式固定输入」+ 交叉编译 vet 验证；未在真实 Linux/macOS 上跑过端到端。Windows 上非管理员身份验证，管理员权限下的行为差异未覆盖。
 - 实现中修掉的缺陷（均有回归测试）：`TCP_TABLE_CLASS` 常量误写成 2（正确是 3）导致全表 PID 错位且 API 不报错；`size` 参数是 in/out 导致行宽算错把正确数据全丢；`System` 判定位置错误使内核占用出现在「仅非系统进程」结果里；`partial` 误报；`User` 字段静默为空；结束进程响应里进程名为空（改为 kill 前先取名字）；「检测占用」的转圈动画让 widget 测试 `pumpAndSettle` 永不静止。
+
+### 第 9 项：GitHub 更新补齐与 WebDAV 数据同步（2026-12-24）
+
+- **GitHub 更新**：`NewReleaseClientWithOptions` 支持 `-repository` 与 `-api-base`；镜像源限制为 HTTPS 源（本机回环允许 HTTP），下载重定向与产物主机仍限制在 GitHub 及所配置的镜像主机内，并保留大小与 `SHA256SUMS-*` 双重校验。新增 `update launch-installer` / `apply-installer`：从缓存目录运行独立助手，等客户端退出后静默运行安装包，避免安装目录占用。
+- **自动检查与一键升级**：新增 `update_settings.json`（启动自动检查、渠道、仓库、镜像、工具路径、忽略版本）；首帧后后台检查，首页显示升级横幅，支持一键下载校验并升级。便携版走既有可回滚替换流程；安装版走上述助手流程。修复切换渠道未清除旧检查结果的问题，并在缺少随包工具时给出可执行构建提示。
+- **WebDAV 同步**：客户端侧实现于 `client/lib/services/webdav_sync/`，使用 PROPFIND / MKCOL / GET / PUT / DELETE 与 Basic Auth，支持自定义 `User-Agent`。凭据只写本机 `webdav_sync.json`（Unix 下 `0600`），绝不写入 daemon 配置或导出文件；私钥文件内容永不上传。
+- **数据项与冲突**：用户勾选隧道与 SSH 配置、FRP 客户端、收藏排序、客户端偏好、工作区配置五类数据。远端 `manifest.json` 与本机 `webdav_sync_state.json` 各记录文件哈希及双侧同步基线，区分单侧更新与双侧冲突；冲突逐项确认「上传 / 下载 / 跳过」，不静默覆盖。配置下载走引擎预览、校验、备份与合并，归一化后回写远端以收敛哈希；FRP 下载后尝试重启对应客户端。
+- 验证通过：Go `internal/update` 新增镜像校验/下载/安装器路径测试并通过 `go test` 与 `go vet`；Dart analyze、Flutter 更新面板与 WebDAV 端到端单元测试（内存 WebDAV 服务器覆盖上传、下载、冲突与自定义 UA）。
+- 验证边界：未连接真实公网 GitHub 或第三方 WebDAV 服务；安装版静默安装助手、便携版替换与启动自动检查需在有完整发布包的真实安装环境验证。会话前工作区已有的 FFI 取消用例与 FRP `TestManagerUpdate`（受系统 HTTP 代理 502 影响）失败与本次改动无关。

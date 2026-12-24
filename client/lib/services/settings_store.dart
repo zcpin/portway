@@ -51,6 +51,11 @@ class SettingsStore {
   /// 从磁盘加载设置（幂等，可重复调用）。
   Future<void> load() async {
     if (_loaded) return;
+    await reload();
+  }
+
+  /// 强制重新从磁盘读取（同步下载后刷新本地偏好）。
+  Future<void> reload() async {
     _loaded = true;
 
     final path = _filePath();

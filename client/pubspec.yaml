@@ -45,6 +45,7 @@ dependencies:
   # 进程内引擎（FFI）：提供 Utf8 与 malloc 等跨平台辅助，
   # 避免自己为每个平台拼字符串分配逻辑。
   ffi: ^2.1.0
+  crypto: ^3.0.7
 
 dev_dependencies:
   flutter_test:

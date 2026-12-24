@@ -429,6 +429,22 @@ TCP 只列出处于监听（LISTEN）状态的端口。UDP 没有连接状态机
 
 「设置 → 配置导入与备份」支持导出 TOML、读取文件或粘贴配置。导入上限为 256 KiB，可合并并覆盖同名项，或替换完整配置；必须先预览再确认。如果预览后配置被修改，需要重新预览。每次成功应用前都会在配置文件旁的 `<配置文件名>.backups` 目录保存原文件；恢复备份同样经过预览，并会再次备份当前配置。备份列表显示最近 100 项，文件不会自动清理。
 
+## WebDAV 数据同步
+
+「设置 → WebDAV 数据同步」通过标准 WebDAV（PROPFIND / MKCOL / GET / PUT / DELETE）在多台设备间同步数据，全程手动触发，不会自动覆盖。
+
+- **连接配置**：服务器地址、远端目录、用户名与密码/应用密码、自定义 `User-Agent`（部分 WebDAV 服务会限制默认 UA），支持「测试连接」与「初始化远端目录」。凭据仅保存在本机 `~/.portway/webdav_sync.json`（Unix 下权限收紧为 `0600`），不进入 daemon 配置、导出文件或日志。
+- **可选数据项**（逐项勾选）：
+  | 数据项 | 本地范围 | 同步方式 |
+  |---|---|---|
+  | 隧道与 SSH 连接 | 当前实例的 `config.toml` | 下载时走引擎校验、备份与合并，保留本地独有项 |
+  | FRP 客户端配置 | 当前配置目录的 `frp/clients/*.toml` | 逐文件同步，下载后尝试重启对应客户端 |
+  | 收藏、排序与打开方式 | `connection_preferences.json` | 原子写入并刷新界面 |
+  | 客户端偏好与更新设置 | `client_settings.json`、`update_settings.json` | 不含 WebDAV 凭据本身 |
+  | 工作区配置 | `workspaces.json` 与各工作区配置 | 逐文件同步 |
+- **冲突处理**：远端以 `manifest.json` 记录各数据项的文件哈希，本机以 `webdav_sync_state.json` 记录上次同步时两侧的哈希基线。两侧都未变则跳过；仅一侧变化则按所选方向同步；两侧均有修改或首次同步时两侧都有数据，会弹出逐项确认（保留本地上传 / 使用远端下载 / 跳过），绝不静默覆盖。
+- **安全边界**：私钥文件内容**永不上传**，配置里只保留本机私钥路径；上传的目标主机与路径均做校验，SHA256 哈希用于识别变化与冲突，不加密远端文件，因此请使用可信的 WebDAV 服务或 HTTPS。
+
 ## 命令行
 
 ```
@@ -652,7 +668,11 @@ Linux 便携版需要系统提供 GTK 3、Ayatana AppIndicator（或 AppIndicato
 
 ### 检查更新与便携升级
 
-「设置 → 版本与升级」可以手动检查稳定版或包含预发布的渠道。版本按语义版本比较，构建元数据不影响排序；开发和 CI 构建会说明无法比较。检查使用本地随包工具，不依赖当前选中的 daemon。发布来源由 GitHub Actions 的 `GITHUB_REPOSITORY` 注入，支持 fork；本地构建默认使用 `zcpin/portway`。
+「设置 → 版本与升级」可以配置 GitHub 仓库、可选 API 镜像源、检查渠道与启动自动检查；版本按语义版本比较，构建元数据不影响排序；开发和 CI 构建会说明无法比较。检查使用本地随包工具，不依赖当前选中的 daemon。发布来源由 GitHub Actions 的 `GITHUB_REPOSITORY` 注入，支持 fork；本地构建默认使用 `zcpin/portway`。
+
+启动时若开启了自动检查，发现新版本会在顶部显示升级提示，可一键下载校验并升级；也可以在设置页手动检查或指定要下载的产物。版本信息保存在 `~/.portway/update_settings.json`，不包含任何令牌。
+
+自定义仓库与镜像源通过 `-repository owner/repo` 和 `-api-base https://mirror.example` 传给更新工具。镜像源必须是 HTTPS源（本机回环代理可用 `http://127.0.0.1:端口`），不含路径、账号与查询参数；产物 URL 仍限制在 GitHub 与所配置的镜像主机内，并逐项校验 `SHA256SUMS-*`。高级用户也可在设置中指定更新工具路径（开发时未打包 daemon 时用于指向自编译的 `portway-daemon`）。
 
 下载会匹配 Windows x64、Linux x64 或 macOS amd64/arm64 产物，并验证该 Release 的 `SHA256SUMS-*`。未通过大小或 SHA256 校验的文件不会用于安装。下载保存在系统用户缓存目录的 `portway/updates/` 下，界面可以打开对应目录。GitHub 仓库不可用、请求限流或缺少匹配产物时会显示错误。
 
@@ -660,7 +680,9 @@ Linux 便携版需要系统提供 GTK 3、Ayatana AppIndicator（或 AppIndicato
 
 新程序会在首帧后向助手确认启动。替换或启动失败会恢复原程序；原程序备份位于安装目录旁的 `.portway-backup-*`。结果和助手日志保留在缓存的 `apply-*/` 目录，设置页也会显示上次结果。该检查覆盖启动阶段；运行后发现业务问题仍可退出程序后手动恢复备份。备份和失败的暂存目录不自动清理。
 
-自动升级需要安装目录及其父目录可写，且同一安装的其他客户端已退出。每个便携 daemon 在运行期间持有共享锁；仍有系统服务或未登记的实例使用该目录时会拒绝替换。安装版请下载并运行安装程序；系统服务需要先由服务管理器停止，再手动更新并重启。macOS GitHub 分发版本关闭 App Sandbox，以支持独立工作区、外部更新助手和普通用户目录访问；仍使用前述 ad-hoc 签名。
+安装版的一键升级会先下载并校验安装包，再从缓存目录启动独立助手等待客户端退出，随后停止同一安装目录中当前会话的用户级 daemon，最后以 `/VERYSILENT /NORESTART /SP-` 静默安装（`update launch-installer` / `apply-installer`），避免安装目录被运行中的程序占用。系统服务不属于当前会话，需先由服务管理器停止，再手动更新并重启。
+
+自动升级需要安装目录及其父目录可写，且同一安装的其他客户端已退出。每个便携 daemon 在运行期间持有共享锁；仍有系统服务或未登记的实例使用该目录时会拒绝替换。安装版支持一键升级；系统服务需要先由服务管理器停止，再手动更新并重启。macOS GitHub 分发版本关闭 App Sandbox，以支持独立工作区、外部更新助手和普通用户目录访问；仍使用前述 ad-hoc 签名。
 
 命令行也可检查和下载（输出 JSON）：
 
@@ -668,9 +690,10 @@ Linux 便携版需要系统提供 GTK 3、Ayatana AppIndicator（或 AppIndicato
 .\portway-daemon.exe update info
 .\portway-daemon.exe update check -channel stable
 .\portway-daemon.exe update download -tag v1.2.3 -kind portable
+.\portway-daemon.exe update check -repository owner/repo -api-base https://mirror.example
 ```
 
-`update prepare`、`launch`、`apply` 为客户端与外部助手的内部协议；`mark-portable` 仅由构建脚本在完整 bundle 内调用。CI 在 Linux 运行竞态检查，并在 Windows/macOS 运行临时夹具升级测试。
+`update prepare`、`launch`、`apply`、`launch-installer`、`apply-installer` 为客户端与外部助手的内部协议；`mark-portable` 仅由构建脚本在完整 bundle 内调用。CI 在 Linux 运行竞态检查，并在 Windows/macOS 运行临时夹具升级测试。
 
 安装程序为**按用户安装**（无需管理员权限），默认安装到
 `%LOCALAPPDATA%\Programs\Portway`，创建开始菜单与桌面快捷方式。
