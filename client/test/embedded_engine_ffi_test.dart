@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:io' as io;
 
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:portway/models.dart';
 import 'package:portway/models/frp.dart';
@@ -15,6 +17,12 @@ import 'package:portway/services/embedded_engine.dart';
 ///
 /// 动态库未编译时整个文件跳过，这样 CI 上只跑 Dart 逻辑也不会红。
 void main() {
+  const testPrivateKey = '''
+-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+-----END PRIVATE KEY-----
+''';
+
   // 测试用隧道：autoStart 关闭，agent 认证（不需要 key_file），
   // 因此既不会真去拨 SSH，也不依赖本机私钥。
   const demoTunnel = Tunnel(
@@ -34,12 +42,17 @@ void main() {
   );
 
   final separator = Platform.pathSeparator;
+  final configuredLibrary = Platform.environment['PORTWAY_TEST_EMBEDDED_LIB']?.trim();
   final library = File(
-    '..${separator}daemon${separator}bin$separator'
-    '${EmbeddedEngine.libraryFileName}',
+    configuredLibrary == null || configuredLibrary.isEmpty
+        ? '..${separator}daemon${separator}bin$separator${EmbeddedEngine.libraryFileName}'
+        : configuredLibrary,
   ).absolute;
 
   if (!library.existsSync()) {
+    if (configuredLibrary != null && configuredLibrary.isNotEmpty) {
+      throw StateError('指定的引擎测试动态库不存在');
+    }
     test(
       '进程内引擎端到端',
       () {},
@@ -97,6 +110,84 @@ void main() {
     expect(await engine.getKeys(), isEmpty);
     expect(await engine.getGlobalSettings(), isNotNull);
     expect(await engine.checkAuth(), isTrue);
+  });
+
+  for (final operation in ['SSH 测试', '隧道诊断', '关闭引擎']) {
+    test('取消中止进程内操作 $operation', () async {
+      final engine = await EmbeddedEngine.launch(configPath: configPath());
+      addTearDown(engine.close);
+
+      // Fixed fixture key, used only against a loopback socket in this test.
+      final key = File('${tempDir.path}${separator}test-key.pem');
+      await key.writeAsString(testPrivateKey, flush: true);
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final accepted = Completer<void>();
+      final sockets = <Socket>[];
+      final incoming = server.listen((socket) {
+        sockets.add(socket);
+        if (!accepted.isCompleted) accepted.complete();
+      });
+      addTearDown(() async {
+        await incoming.cancel();
+        for (final socket in sockets) {
+          socket.destroy();
+        }
+        await server.close();
+      });
+
+      final cancelToken = CancelToken();
+      final connection = SshConnection(
+        name: 'cancel-test',
+        host: '127.0.0.1:${server.port}',
+        user: 'tester',
+        keyFile: key.path,
+        hostKeyCheck: 'insecure',
+      );
+      if (operation == '隧道诊断') {
+        await engine.addTunnel(Tunnel.fromJson({
+          ...demoTunnel.toJson(),
+          'ssh_host': connection.host,
+          'key_file': key.path,
+          'auth_method': 'key',
+          'host_key_check': 'insecure',
+        }));
+      }
+      final Future<Object> pending = operation == '隧道诊断'
+          ? engine.diagnoseTunnel(demoTunnel.name, cancelToken: cancelToken)
+          : engine.testSshConnection(connection, cancelToken: cancelToken);
+      await accepted.future.timeout(const Duration(seconds: 3));
+      if (operation == '关闭引擎') {
+        engine.close();
+        final result = await pending.timeout(const Duration(seconds: 3))
+            as ConnectionDiagnostic;
+        expect(result.ok, isFalse);
+        expect(result.error.toLowerCase(), contains('cancel'));
+        return;
+      }
+
+      cancelToken.cancel('test cancellation');
+      await expectLater(
+        pending.timeout(const Duration(seconds: 3)),
+        throwsA(isA<DioException>().having(
+          (error) => error.type, 'type', DioExceptionType.cancel,
+        )),
+      );
+    });
+  }
+
+  test('已取消的令牌不启动 SSH 检查', () async {
+    final engine = await EmbeddedEngine.launch(configPath: configPath());
+    addTearDown(engine.close);
+    final cancelToken = CancelToken()..cancel();
+    await expectLater(
+      engine.testSshConnection(
+        const SshConnection(name: 'cancelled', host: '', user: '', keyFile: ''),
+        cancelToken: cancelToken,
+      ),
+      throwsA(isA<DioException>().having(
+        (error) => error.type, 'type', DioExceptionType.cancel,
+      )),
+    );
   });
 
   test('订阅事件流会先补发一份完整快照', () async {

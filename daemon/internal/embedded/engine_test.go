@@ -167,6 +167,53 @@ func TestEngineLifecycleAndSnapshot(t *testing.T) {
 	}
 }
 
+func TestCancellableOperationLifecycle(t *testing.T) {
+	engine := &Engine{operations: make(map[string]cancellableOperation)}
+	if response := parse(t, engine.beginOperation("ssh-test-1")); !response.OK {
+		t.Fatalf("开始可取消操作失败: %s", response.Error)
+	}
+	if response := parse(t, engine.beginOperation("ssh-test-1")); response.OK {
+		t.Fatal("重复操作 ID 应被拒绝")
+	}
+
+	ctx, err := engine.operationContext("ssh-test-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response := parse(t, engine.cancelOperation("ssh-test-1")); !response.OK {
+		t.Fatalf("取消操作失败: %s", response.Error)
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("取消后操作上下文仍未结束")
+	}
+
+	if response := parse(t, engine.endOperation("ssh-test-1")); !response.OK {
+		t.Fatalf("结束操作失败: %s", response.Error)
+	}
+	if _, err := engine.operationContext("ssh-test-1"); err == nil {
+		t.Fatal("结束后不应再找到操作上下文")
+	}
+
+	if response := parse(t, engine.beginOperation("ssh-test-2")); !response.OK {
+		t.Fatalf("开始第二个可取消操作失败: %s", response.Error)
+	}
+	ctx, err = engine.operationContext("ssh-test-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine.cancelAllOperations()
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("关闭引擎时没有取消活动操作")
+	}
+	if response := parse(t, engine.beginOperation("after-close")); response.OK {
+		t.Fatal("引擎关闭后不应再接受新的操作")
+	}
+}
+
 func TestTunnelCRUDAndStrictDecoding(t *testing.T) {
 	engine, _ := newTestEngine(t)
 

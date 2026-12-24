@@ -117,7 +117,7 @@ func sshtunnel_start(handle C.longlong) *C.char {
 	})
 }
 
-// sshtunnel_stop 停止所有隧道，但保留引擎对象（可再次 Start）。
+// sshtunnel_stop 停止所有隧道并保留查询接口，恢复运行时需创建新引擎。
 //
 //export sshtunnel_stop
 func sshtunnel_stop(handle C.longlong) *C.char {
@@ -136,6 +136,7 @@ func sshtunnel_close(handle C.longlong) *C.char {
 		if engine == nil {
 			return fail(errors.New("引擎句柄无效或已释放"))
 		}
+		engine.cancelAllOperations()
 		engine.SetEventHandler(nil)
 		engine.Stop()
 		return okPayload(nil)
@@ -291,6 +292,28 @@ func sshtunnel_diagnose_tunnel(handle C.longlong, name *C.char) *C.char {
 	return with(handle, func(engine *Engine) string { return engine.DiagnoseTunnel(C.GoString(name)) })
 }
 
+//export sshtunnel_begin_operation
+func sshtunnel_begin_operation(handle C.longlong, operationID *C.char) *C.char {
+	return with(handle, func(engine *Engine) string { return engine.beginOperation(C.GoString(operationID)) })
+}
+
+//export sshtunnel_cancel_operation
+func sshtunnel_cancel_operation(handle C.longlong, operationID *C.char) *C.char {
+	return with(handle, func(engine *Engine) string { return engine.cancelOperation(C.GoString(operationID)) })
+}
+
+//export sshtunnel_end_operation
+func sshtunnel_end_operation(handle C.longlong, operationID *C.char) *C.char {
+	return with(handle, func(engine *Engine) string { return engine.endOperation(C.GoString(operationID)) })
+}
+
+//export sshtunnel_diagnose_tunnel_cancellable
+func sshtunnel_diagnose_tunnel_cancellable(handle C.longlong, name, operationID *C.char) *C.char {
+	return with(handle, func(engine *Engine) string {
+		return engine.DiagnoseTunnelCancellable(C.GoString(name), C.GoString(operationID))
+	})
+}
+
 // ---------- 端口占用 ----------
 
 //export sshtunnel_ports
@@ -335,6 +358,13 @@ func sshtunnel_delete_ssh_connection(handle C.longlong, name *C.char) *C.char {
 //export sshtunnel_test_ssh_connection
 func sshtunnel_test_ssh_connection(handle C.longlong, payload *C.char) *C.char {
 	return with(handle, func(engine *Engine) string { return engine.TestSSHConnection(C.GoString(payload)) })
+}
+
+//export sshtunnel_test_ssh_connection_cancellable
+func sshtunnel_test_ssh_connection_cancellable(handle C.longlong, payload, operationID *C.char) *C.char {
+	return with(handle, func(engine *Engine) string {
+		return engine.TestSSHConnectionCancellable(C.GoString(payload), C.GoString(operationID))
+	})
 }
 
 //export sshtunnel_inspect_host_key

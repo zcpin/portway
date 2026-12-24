@@ -152,6 +152,7 @@ class EmbeddedEngine implements TunnelEngine {
   final DaemonInfo info;
 
   bool _closed = false;
+  int _operationSequence = 0;
   NativeCallable<_EventCallbackNative>? _callable;
 
   late final StreamController<Map<String, dynamic>> _events =
@@ -411,6 +412,48 @@ class EmbeddedEngine implements TunnelEngine {
     return Isolate.run(() => _invokeEngine(call));
   }
 
+  Future<String> _invokeCancellable(
+    String symbol,
+    String argument,
+    CancelToken? cancelToken,
+  ) async {
+    if (cancelToken?.cancelError case final error?) throw error;
+    final operationId = (++_operationSequence).toString();
+    _check(_invoke(_EngineCall(
+      _libraryPath, _handle, 'sshtunnel_begin_operation', operationId,
+    )));
+
+    final cancellation = cancelToken?.whenCancel.asStream().listen((_) {
+      if (_closed) return;
+      try {
+        _check(_invoke(_EngineCall(
+          _libraryPath, _handle, 'sshtunnel_cancel_operation', operationId,
+        )));
+      } catch (_) {
+        // Closing the engine also cancels all registered operations.
+      }
+    });
+
+    try {
+      final result = await _invokeInBackground(_EngineCall(
+        _libraryPath, _handle, symbol, argument, operationId,
+      ));
+      if (cancelToken?.cancelError case final error?) throw error;
+      return result;
+    } finally {
+      await cancellation?.cancel();
+      if (!_closed) {
+        try {
+          _check(_invoke(_EngineCall(
+            _libraryPath, _handle, 'sshtunnel_end_operation', operationId,
+          )));
+        } catch (_) {
+          // Closing the engine removes its handle and cancels its operations.
+        }
+      }
+    }
+  }
+
   /// 解析统一响应；失败时抛出 [EngineException]。
   static dynamic _check(String raw) {
     final envelope = jsonDecode(raw);
@@ -472,7 +515,9 @@ class EmbeddedEngine implements TunnelEngine {
 
   @override
   Future<TunnelDiagnostic> diagnoseTunnel(String name, {CancelToken? cancelToken}) async {
-    final raw = await _invokeInBackground(_EngineCall(_libraryPath, _handle, 'sshtunnel_diagnose_tunnel', name));
+    final raw = await _invokeCancellable(
+      'sshtunnel_diagnose_tunnel_cancellable', name, cancelToken,
+    );
     return TunnelDiagnostic.fromJson((_check(raw) as Map).cast<String, dynamic>());
   }
 
@@ -503,8 +548,11 @@ class EmbeddedEngine implements TunnelEngine {
 
   @override
   Future<ConnectionDiagnostic> testSshConnection(SshConnection connection, {CancelToken? cancelToken}) async {
-    final raw = await _invokeInBackground(
-        _EngineCall(_libraryPath, _handle, 'sshtunnel_test_ssh_connection', jsonEncode(connection.toJson())));
+    final raw = await _invokeCancellable(
+      'sshtunnel_test_ssh_connection_cancellable',
+      jsonEncode(connection.toJson()),
+      cancelToken,
+    );
     return ConnectionDiagnostic.fromJson((_check(raw) as Map).cast<String, dynamic>());
   }
 

@@ -239,10 +239,7 @@ func (a *App) StopTunnel(name string) error {
 // RestartTunnel 先停后启。Stop 会等到 listener 与连接全部关闭，
 // 端口此时已经释放，无需额外等待。
 func (a *App) RestartTunnel(name string) error {
-	if err := a.mgr.StopTunnel(name); err != nil {
-		return err
-	}
-	if err := a.mgr.StartTunnel(name); err != nil {
+	if err := a.mgr.RestartTunnel(name); err != nil {
 		return err
 	}
 	a.emitStatus()

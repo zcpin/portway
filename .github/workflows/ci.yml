@@ -83,6 +83,70 @@ jobs:
       - name: flutter test
         run: flutter test
 
+  client-desktop-build:
+    name: Desktop build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            flutter-target: windows
+            library-name: portway.dll
+          - os: macos-latest
+            flutter-target: macos
+            library-name: libportway.dylib
+    env:
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: daemon/go.mod
+          cache-dependency-path: daemon/go.sum
+
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        if: runner.os == 'Windows'
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-gcc
+
+      - name: Configure Windows C compiler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $compilerDirectory = Join-Path $env:MSYS2_LOCATION 'mingw64/bin'
+          $compilerDirectory | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "CC=$compilerDirectory/gcc.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Build embedded engine library
+        working-directory: daemon
+        run: go build -buildmode=c-shared -o "${{ runner.temp }}/${{ matrix.library-name }}" ./cmd/portway-engine
+
+      - name: flutter pub get
+        working-directory: client
+        run: flutter pub get
+
+      - name: Test embedded engine FFI
+        working-directory: client
+        env:
+          PORTWAY_TEST_EMBEDDED_LIB: ${{ runner.temp }}/${{ matrix.library-name }}
+        run: flutter test test/embedded_engine_ffi_test.dart
+
+      - name: Build Flutter desktop client
+        working-directory: client
+        run: flutter build ${{ matrix.flutter-target }} --debug
+
   release-scripts:
     name: Release scripts
     runs-on: ubuntu-latest

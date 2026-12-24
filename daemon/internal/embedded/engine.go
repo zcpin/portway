@@ -35,8 +35,8 @@ const maxRequestBytes = 1 << 20
 
 // callTimeout 是诊断类调用的兜底超时。
 //
-// HTTP 版本用 r.Context() 随客户端断开取消；进程内没有连接可断，
-// 因此这里用一个足够宽松的上限兜底，避免异常目标把 goroutine 永久挂住。
+// HTTP 版本随客户端断开取消，进程内版本通过操作 ID 传递取消信号。
+// 两者之外保留超时兜底，避免异常目标把 goroutine 永久挂住。
 const callTimeout = 60 * time.Second
 
 // EventHandler 接收一条事件 JSON，由 FFI 层实现并转发给 Dart。
@@ -53,9 +53,12 @@ type EventHandler func(eventJSON string)
 
 // Engine 是进程内的隧道引擎。
 type Engine struct {
-	mu         sync.Mutex
-	app        *app.App
-	configPath string
+	mu               sync.Mutex
+	app              *app.App
+	configPath       string
+	operationMu      sync.Mutex
+	operations       map[string]cancellableOperation
+	operationsClosed bool
 
 	handlerMu sync.RWMutex
 	handler   EventHandler
@@ -63,6 +66,11 @@ type Engine struct {
 	cancel    context.CancelFunc
 	watchDone chan struct{}
 	started   bool
+}
+
+type cancellableOperation struct {
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 // New 按配置路径创建引擎（不启动隧道、不监听端口）。
@@ -79,7 +87,11 @@ func New(configPath string) (*Engine, error) {
 		return nil, err
 	}
 
-	e := &Engine{app: application, configPath: resolved}
+	e := &Engine{
+		app:        application,
+		configPath: resolved,
+		operations: make(map[string]cancellableOperation),
+	}
 	// 事件出口用桥接实现，这样 Dart 侧随时可以重新注册回调（例如热重启）
 	// 而不需要重建引擎。
 	application.SetEmitter(bridge{e})
@@ -285,6 +297,14 @@ func (e *Engine) DiagnoseTunnel(name string) string {
 	return result(e.app.DiagnoseTunnel(ctx, name))
 }
 
+func (e *Engine) DiagnoseTunnelCancellable(name, operationID string) string {
+	ctx, err := e.operationContext(operationID)
+	if err != nil {
+		return fail(err)
+	}
+	return result(e.app.DiagnoseTunnel(ctx, name))
+}
+
 // ---------- 端口占用 ----------
 
 // ScanPorts 扫描本机端口占用。
@@ -397,6 +417,84 @@ func (e *Engine) TestSSHConnection(payload string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 	defer cancel()
 	return result(e.app.TestSSHConnection(ctx, input))
+}
+
+func (e *Engine) TestSSHConnectionCancellable(payload, operationID string) string {
+	var input config.SSHConnection
+	if err := decodeStrict(payload, &input); err != nil {
+		return fail(err)
+	}
+	ctx, err := e.operationContext(operationID)
+	if err != nil {
+		return fail(err)
+	}
+	return result(e.app.TestSSHConnection(ctx, input))
+}
+
+func (e *Engine) beginOperation(operationID string) string {
+	if strings.TrimSpace(operationID) == "" {
+		return fail(errors.New("missing operation id"))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	e.operationMu.Lock()
+	if e.operationsClosed {
+		e.operationMu.Unlock()
+		cancel()
+		return fail(errors.New("engine is closed"))
+	}
+	if _, exists := e.operations[operationID]; exists {
+		e.operationMu.Unlock()
+		cancel()
+		return fail(fmt.Errorf("operation %q is already active", operationID))
+	}
+	e.operations[operationID] = cancellableOperation{ctx: ctx, cancel: cancel}
+	e.operationMu.Unlock()
+	return okPayload(nil)
+}
+
+func (e *Engine) operationContext(operationID string) (context.Context, error) {
+	e.operationMu.Lock()
+	operation, exists := e.operations[operationID]
+	e.operationMu.Unlock()
+	if !exists {
+		return nil, errors.New("operation is no longer active")
+	}
+	return operation.ctx, nil
+}
+
+func (e *Engine) cancelOperation(operationID string) string {
+	e.operationMu.Lock()
+	operation, exists := e.operations[operationID]
+	e.operationMu.Unlock()
+	if exists {
+		operation.cancel()
+	}
+	return okPayload(nil)
+}
+
+func (e *Engine) endOperation(operationID string) string {
+	e.operationMu.Lock()
+	operation, exists := e.operations[operationID]
+	delete(e.operations, operationID)
+	e.operationMu.Unlock()
+	if exists {
+		operation.cancel()
+	}
+	return okPayload(nil)
+}
+
+func (e *Engine) cancelAllOperations() {
+	e.operationMu.Lock()
+	e.operationsClosed = true
+	operations := make([]cancellableOperation, 0, len(e.operations))
+	for id, operation := range e.operations {
+		operations = append(operations, operation)
+		delete(e.operations, id)
+	}
+	e.operationMu.Unlock()
+	for _, operation := range operations {
+		operation.cancel()
+	}
 }
 
 // InspectHostKey 探测目标主机公钥指纹，经过跳板时先按配置认证跳板。

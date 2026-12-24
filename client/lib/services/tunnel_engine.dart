@@ -48,9 +48,7 @@ abstract class TunnelEngine {
   Future<List<BatchResult>> batchTunnels(String action, List<String> names);
 
   /// 检查一条隧道的监听、SSH 认证与目标可达性，不启停隧道。
-  ///
-  /// [cancelToken] 只在 daemon 模式下生效：进程内调用无法中途打断，
-  /// 关闭诊断窗口后检查会在引擎里继续跑到超时为止。
+  /// [cancelToken] 在两种引擎模式下都会中止检查。
   Future<TunnelDiagnostic> diagnoseTunnel(String name, {CancelToken? cancelToken});
 
   // ---------- SSH 连接 ----------
@@ -60,7 +58,7 @@ abstract class TunnelEngine {
   Future<void> updateSshConnection(String name, SshConnection connection);
   Future<void> deleteSshConnection(String name);
 
-  /// 测试待保存的 SSH 配置，返回耗时与结果，不建立转发。
+  /// 测试待保存的 SSH 配置，返回耗时与结果，不建立转发。取消令牌会中止检查。
   Future<ConnectionDiagnostic> testSshConnection(SshConnection connection, {CancelToken? cancelToken});
 
   /// 探测目标主机公钥指纹，经过跳板时先按配置认证跳板。

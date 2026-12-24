@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/byteporter/portway/internal/config"
 )
@@ -136,6 +138,95 @@ func TestManagerAddDeleteTunnel(t *testing.T) {
 	}
 	if _, ok := mgr.GetStatus()["t1"]; ok {
 		t.Fatal("DeleteTunnel 后 GetStatus 不应包含 t1")
+	}
+}
+
+func TestTunnelLifecycleOperationsSerializeWithConfigUpdates(t *testing.T) {
+	cfgPath, keyPath := writeBaseConfig(t)
+	mgr := newTestManager(t, cfgPath)
+	if err := mgr.AddTunnel(config.Tunnel{
+		Name: "serial", LocalPort: 13306, RemoteHost: "127.0.0.1", RemotePort: 3306,
+		SSHHost: "127.0.0.1:1", SSHUser: "tester", KeyFile: keyPath,
+		ReconnectStrategy: "fixed", ReconnectInterval: "1s", MaxReconnectAttempts: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Stop)
+
+	runWhileUpdateLocked := func(name string, action func() error) {
+		t.Helper()
+		mgr.updateMu.Lock()
+		started := make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			close(started)
+			done <- action()
+		}()
+		<-started
+		select {
+		case err := <-done:
+			mgr.updateMu.Unlock()
+			t.Fatalf("%s completed while a config update held the lock: %v", name, err)
+		case <-time.After(25 * time.Millisecond):
+		}
+		mgr.updateMu.Unlock()
+		if err := <-done; err != nil {
+			t.Fatalf("%s failed after the config update completed: %v", name, err)
+		}
+	}
+
+	runWhileUpdateLocked("StartTunnel", func() error { return mgr.StartTunnel("serial") })
+	runWhileUpdateLocked("StopTunnel", func() error { return mgr.StopTunnel("serial") })
+	runWhileUpdateLocked("RestartTunnel", func() error { return mgr.RestartTunnel("serial") })
+}
+
+func TestConcurrentConfigChangesLeaveNoUnmanagedTunnels(t *testing.T) {
+	cfgPath, keyPath := writeBaseConfig(t)
+	mgr := newTestManager(t, cfgPath)
+	t.Cleanup(mgr.Stop)
+	for range 20 {
+		entry := config.Tunnel{
+			Name: "concurrent", LocalPort: 13306, RemoteHost: "127.0.0.1", RemotePort: 3306,
+			SSHHost: "127.0.0.1:1", SSHUser: "tester", KeyFile: keyPath,
+			ReconnectStrategy: "fixed", ReconnectInterval: "1s", MaxReconnectAttempts: 1,
+		}
+		if err := mgr.AddTunnel(entry); err != nil {
+			t.Fatal(err)
+		}
+		old := mgr.tunnels[entry.Name]
+		var workers sync.WaitGroup
+		workers.Go(func() { _ = mgr.StartTunnel(entry.Name) })
+		workers.Go(func() { _ = mgr.RestartTunnel(entry.Name) })
+		workers.Go(func() { _ = mgr.StopTunnel(entry.Name) })
+		entry.RemotePort++
+		if err := mgr.UpdateTunnel(entry.Name, entry); err != nil {
+			t.Fatal(err)
+		}
+		workers.Wait()
+		if err := mgr.DeleteTunnel(entry.Name); err != nil {
+			t.Fatal(err)
+		}
+		if old.IsRunning() || old.Status().DesiredRunning {
+			old.Stop()
+			t.Fatal("a replaced tunnel was restarted outside the managed set")
+		}
+	}
+
+	if err := mgr.AddTunnel(config.Tunnel{
+		Name: "concurrent", LocalPort: 13306, RemoteHost: "127.0.0.1", RemotePort: 3306,
+		SSHHost: "127.0.0.1:1", SSHUser: "tester", KeyFile: keyPath,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Stop()
+	if err := mgr.StartTunnel("concurrent"); err == nil {
+		t.Fatal("a stopped manager accepted a new start")
+	}
+	if err := mgr.RestartTunnel("concurrent"); err == nil {
+		t.Fatal("a stopped manager accepted a restart")
+	}
+	if err := mgr.Start(); err == nil {
+		t.Fatal("a stopped manager accepted a full start")
 	}
 }
 

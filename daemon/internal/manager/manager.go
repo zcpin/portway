@@ -17,8 +17,9 @@ type Manager struct {
 	configIO   *config.ConfigIO
 	configPath string
 	mu         sync.RWMutex
-	updateMu   sync.Mutex // 串行化配置提交及其运行状态、日志级别的应用。
+	updateMu   sync.Mutex // 串行化隧道启停、配置提交及其运行状态的应用。
 	stopOnce   sync.Once
+	stopped    bool // Protected by updateMu; Stop is terminal for this manager.
 	running    bool
 	keys       *tunnel.KeyStore
 }
@@ -63,6 +64,9 @@ func NewManager(cfg *config.Config, configPath string) (*Manager, error) {
 func (m *Manager) Start() error {
 	m.updateMu.Lock()
 	defer m.updateMu.Unlock()
+	if m.stopped {
+		return fmt.Errorf("tunnel manager has stopped")
+	}
 	autoStart := automaticTunnels(m.configIO.GetConfig())
 	logger.Info("Starting %d tunnel(s)...", len(m.tunnels))
 
@@ -95,6 +99,12 @@ func (m *Manager) Start() error {
 // Stop stops all managed tunnels
 func (m *Manager) Stop() {
 	m.stopOnce.Do(func() {
+		// Prevent a concurrent start or configuration reload from replacing the
+		// tunnel set while shutdown is collecting and stopping its members.
+		m.updateMu.Lock()
+		defer m.updateMu.Unlock()
+		m.stopped = true
+
 		logger.Info("Stopping all tunnels...")
 
 		m.mu.RLock()
@@ -143,6 +153,12 @@ func (m *Manager) GetRuntimeStatus() map[string]tunnel.RuntimeStatus {
 
 // StartTunnel starts a specific tunnel
 func (m *Manager) StartTunnel(name string) error {
+	m.updateMu.Lock()
+	defer m.updateMu.Unlock()
+	if m.stopped {
+		return fmt.Errorf("tunnel manager has stopped")
+	}
+
 	m.mu.RLock()
 	tun, exists := m.tunnels[name]
 	m.mu.RUnlock()
@@ -160,6 +176,9 @@ func (m *Manager) StartTunnel(name string) error {
 
 // StopTunnel stops a specific tunnel
 func (m *Manager) StopTunnel(name string) error {
+	m.updateMu.Lock()
+	defer m.updateMu.Unlock()
+
 	m.mu.RLock()
 	tun, exists := m.tunnels[name]
 	m.mu.RUnlock()
@@ -170,6 +189,25 @@ func (m *Manager) StopTunnel(name string) error {
 
 	tun.Stop()
 	return nil
+}
+
+// RestartTunnel serializes a stop/start pair with configuration changes.
+func (m *Manager) RestartTunnel(name string) error {
+	m.updateMu.Lock()
+	defer m.updateMu.Unlock()
+	if m.stopped {
+		return fmt.Errorf("tunnel manager has stopped")
+	}
+
+	m.mu.RLock()
+	tun, exists := m.tunnels[name]
+	m.mu.RUnlock()
+	if !exists {
+		return fmt.Errorf("tunnel %s not found", name)
+	}
+
+	tun.Stop()
+	return tun.Start()
 }
 
 // GetConfigPath returns the configuration file path
