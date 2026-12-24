@@ -333,6 +333,7 @@ update 动作:
   info                              本地版本与安装方式
   check -channel stable|prerelease  检查稳定版或含预发布的渠道
   download -tag v1.2.3 -kind portable|installer  下载并校验
+  所有动作可选 -repository owner/repo 与 -api-base https://mirror.example
 
 service 动作:
   install    安装服务

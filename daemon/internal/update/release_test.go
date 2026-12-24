@@ -183,3 +183,87 @@ func TestUntrustedReleaseAddresses(t *testing.T) {
 		t.Fatal("unbounded redirect chain")
 	}
 }
+
+func TestAPIBaseValidation(t *testing.T) {
+	for _, bad := range []string{
+		"http://mirror.example",
+		"https://user@mirror.example",
+		"https://mirror.example/api",
+		"https://mirror.example?x=1",
+		"https://mirror.example/#frag",
+		"ftp://mirror.example",
+	} {
+		if _, err := NewReleaseClientWithOptions("owner/repo", "windows", "amd64", bad); err == nil {
+			t.Errorf("accepted invalid API base %q", bad)
+		}
+	}
+	for _, good := range []string{"", "https://mirror.example", "https://mirror.example:8443", "http://127.0.0.1:8080"} {
+		if _, err := NewReleaseClientWithOptions("owner/repo", "windows", "amd64", good); err != nil {
+			t.Errorf("rejected valid API base %q: %v", good, err)
+		}
+	}
+}
+
+func TestCustomAPIBaseAndAssetMirror(t *testing.T) {
+	c, err := NewReleaseClientWithOptions("owner/repo", "windows", "amd64", "https://mirror.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := "mirror package"
+	r, sums := testRelease(c, "v1.2.3", content)
+	// Rewrite asset URLs to the mirror origin, preserving the release path.
+	for i := range r.Assets {
+		r.Assets[i].URL = strings.Replace(r.Assets[i].URL, "https://github.com", "https://mirror.example", 1)
+	}
+	// Path-prefixed proxy URLs are also accepted when the host is allowed.
+	prefixURL := "https://mirror.example/proxy/https://github.com/owner/repo/releases/download/v1.2.3/" + r.Assets[0].Name
+	c.HTTP.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host != "mirror.example" {
+			t.Fatalf("request escaped configured mirror: %s", req.URL)
+		}
+		if req.Header.Get("X-Auth-Token") != "" || req.Header.Get("Authorization") != "" {
+			t.Fatal("local credentials escaped into mirror request")
+		}
+		switch {
+		case strings.HasSuffix(req.URL.Path, "/releases"):
+			return jsonResponse([]release{r}), nil
+		case strings.Contains(req.URL.Path, "/releases/tags/"):
+			return jsonResponse(r), nil
+		case strings.HasSuffix(req.URL.Path, "SHA256SUMS-windows"):
+			return response(sums), nil
+		case req.URL.String() == prefixURL, strings.HasSuffix(req.URL.Path, r.Assets[0].Name):
+			return response(content), nil
+		default:
+			return nil, errors.New("unexpected request: " + req.URL.String())
+		}
+	})
+	check, err := c.Check(context.Background(), "v1.0.0", "stable")
+	if err != nil || check.Release == nil || check.Release.Version != "v1.2.3" || !check.Available {
+		t.Fatalf("mirror check failed: %+v, %v", check, err)
+	}
+	result, err := c.Download(context.Background(), "v1.2.3", "portable", t.TempDir())
+	if err != nil || result.SHA256 == "" {
+		t.Fatalf("mirror download failed: %+v, %v", result, err)
+	}
+	// A mirror pointing at an untrusted host must still be rejected.
+	r.Assets[0].URL = "https://evil.example/owner/repo/releases/download/v1.2.3/" + r.Assets[0].Name
+	if c.findAsset(r, r.Assets[0].Name) != nil {
+		t.Fatal("accepted asset on untrusted host")
+	}
+}
+
+func TestLaunchInstallerRejectsUntrustedPaths(t *testing.T) {
+	cache := t.TempDir()
+	exe := filepath.Join(cache, "helper.exe")
+	if err := os.WriteFile(exe, []byte("helper"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		filepath.Join(t.TempDir(), "outside.exe"),
+		filepath.Join(cache, "not-an-exe.zip"),
+	} {
+		if err := LaunchInstaller(exe, cache, path, 12345); err == nil {
+			t.Errorf("accepted invalid installer path %q", path)
+		}
+	}
+}

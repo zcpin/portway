@@ -2,7 +2,6 @@ package frp
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -213,9 +212,19 @@ func (m *Manager) Update(name string, payload ClientPayload) error {
 		return err
 	}
 
-	before, _ := json.Marshal(cfg.ClientCommonConfig)
+	// 用规范化后的配置比较，而不是原始结构体 JSON：
+	// Load 会带上 frp Complete() 补全的默认值，applyClientPayload 又会清空
+	// 部分字段（如 Log.Level），直接比较结构体 JSON 会把"原样保存"误判成
+	// 配置变化，从而无谓地重启正在运行的 FRP 客户端。
+	before, err := renderClientTOML(cfg)
+	if err != nil {
+		return err
+	}
 	applyClientPayload(cfg, payload)
-	after, _ := json.Marshal(cfg.ClientCommonConfig)
+	after, err := renderClientTOML(cfg)
+	if err != nil {
+		return err
+	}
 
 	if err := m.store.Save(name, cfg); err != nil {
 		return err

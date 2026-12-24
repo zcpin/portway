@@ -63,32 +63,106 @@ type ReleaseClient struct {
 	OS         string
 	Arch       string
 	HTTP       *http.Client
+
+	apiBase      string
+	allowedHosts map[string]string // hostname -> allowed port ("" means default HTTPS port)
+	customHost   string            // configured mirror host, if any
 }
 
+const defaultAPIBase = "https://api.github.com"
+
 func NewReleaseClient(repository, platform, arch string) (*ReleaseClient, error) {
+	return NewReleaseClientWithOptions(repository, platform, arch, "")
+}
+
+// NewReleaseClientWithOptions allows an optional GitHub-compatible API mirror.
+//
+// The mirror must be an HTTPS origin (or a loopback HTTP origin for local proxies)
+// without userinfo, query, fragment or path. Package hashes are still verified
+// against the release's SHA256SUMS file, and asset hosts remain restricted to
+// GitHub plus the configured mirror origin.
+func NewReleaseClientWithOptions(repository, platform, arch, apiBase string) (*ReleaseClient, error) {
 	if err := validateRepository(repository); err != nil {
 		return nil, err
 	}
-	return &ReleaseClient{
+	client := &ReleaseClient{
 		Repository: repository, OS: platform, Arch: arch,
-		HTTP: &http.Client{Timeout: 10 * time.Minute, CheckRedirect: safeRedirect},
-	}, nil
+		apiBase: defaultAPIBase,
+		allowedHosts: map[string]string{
+			"github.com":                           "",
+			"api.github.com":                       "",
+			"release-assets.githubusercontent.com": "",
+			"objects.githubusercontent.com":        "",
+		},
+	}
+	if strings.TrimSpace(apiBase) != "" {
+		u, err := url.Parse(strings.TrimSpace(apiBase))
+		if err != nil {
+			return nil, fmt.Errorf("invalid API base: %w", err)
+		}
+		loopback := isLoopbackHost(u.Hostname())
+		if (u.Scheme != "https" && !(u.Scheme == "http" && loopback)) ||
+			u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+			(u.Path != "" && u.Path != "/") || u.Hostname() == "" {
+			return nil, errors.New("API base must be an HTTPS origin without path or credentials")
+		}
+		client.apiBase = strings.TrimRight(strings.TrimSpace(apiBase), "/")
+		client.customHost = u.Hostname()
+		client.allowedHosts[u.Hostname()] = u.Port()
+	}
+	client.HTTP = &http.Client{Timeout: 10 * time.Minute, CheckRedirect: client.safeRedirect}
+	return client, nil
+}
+
+func isLoopbackHost(host string) bool {
+	switch strings.ToLower(host) {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	default:
+		return false
+	}
 }
 
 func safeRedirect(req *http.Request, via []*http.Request) error {
+	return defaultRedirectPolicy(req, via, nil)
+}
+
+func (c *ReleaseClient) safeRedirect(req *http.Request, via []*http.Request) error {
+	return defaultRedirectPolicy(req, via, c.allowedHosts)
+}
+
+func defaultRedirectPolicy(req *http.Request, via []*http.Request, allowed map[string]string) error {
 	if len(via) >= 5 {
 		return errors.New("too many download redirects")
 	}
 	u := req.URL
-	if u.Scheme != "https" || u.User != nil || u.Port() != "" {
+	if u.User != nil {
 		return errors.New("unsafe download redirect")
 	}
-	switch u.Hostname() {
-	case "github.com", "api.github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com":
-		return nil
-	default:
+	if allowed == nil {
+		allowed = map[string]string{
+			"github.com":                           "",
+			"api.github.com":                       "",
+			"release-assets.githubusercontent.com": "",
+			"objects.githubusercontent.com":        "",
+		}
+	}
+	port, ok := allowed[u.Hostname()]
+	if !ok || port != u.Port() {
 		return errors.New("download redirected outside GitHub")
 	}
+	if u.Scheme != "https" && !(u.Scheme == "http" && isLoopbackHost(u.Hostname())) {
+		return errors.New("unsafe download redirect")
+	}
+	return nil
+}
+
+func (c *ReleaseClient) isAllowedAssetURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	return defaultRedirectPolicy(&http.Request{URL: u}, nil, c.allowedHosts) == nil
 }
 
 func (c *ReleaseClient) get(ctx context.Context, address string) (*http.Response, error) {
@@ -97,7 +171,7 @@ func (c *ReleaseClient) get(ctx context.Context, address string) (*http.Response
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "portway-updater")
-	if req.URL.Hostname() == "api.github.com" {
+	if req.URL.Hostname() == "api.github.com" || req.URL.Hostname() == c.customHost {
 		req.Header.Set("Accept", "application/vnd.github+json")
 		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	}
@@ -138,7 +212,7 @@ func (c *ReleaseClient) Check(ctx context.Context, current, channel string) (Che
 	var selectedVersion semVersion
 	// Bound pagination; do not silently claim a complete result if the bound is hit.
 	for page := 1; page <= 10; page++ {
-		data, err := c.read(ctx, fmt.Sprintf("https://api.github.com/repos/%s/releases?per_page=100&page=%d", c.Repository, page), 4<<20)
+		data, err := c.read(ctx, fmt.Sprintf("%s/repos/%s/releases?per_page=100&page=%d", c.apiBase, c.Repository, page), 4<<20)
 		if err != nil {
 			return result, err
 		}
@@ -192,14 +266,13 @@ func (c *ReleaseClient) findAsset(r release, name string) *Asset {
 	if name == "" {
 		return nil
 	}
+	expected := "/releases/download/" + url.PathEscape(r.Tag) + "/" + url.PathEscape(name)
 	for _, a := range r.Assets {
 		if a.Name != name {
 			continue
 		}
-		expected := "https://github.com/" + c.Repository + "/releases/download/" + url.PathEscape(r.Tag) + "/" + url.PathEscape(name)
 		u, err := url.Parse(a.URL)
-		e, _ := url.Parse(expected)
-		if err != nil || u.Scheme != "https" || u.Host != "github.com" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != e.Path || a.Size <= 0 || a.Size > maxDownload || found != nil {
+		if err != nil || !c.isAllowedAssetURL(a.URL) || !strings.HasSuffix(u.Path, expected) || a.Size <= 0 || a.Size > maxDownload || found != nil {
 			return nil
 		}
 		copy := a
@@ -235,7 +308,7 @@ func (c *ReleaseClient) Download(ctx context.Context, tag, kind, directory strin
 	if kind != "portable" && kind != "installer" {
 		return result, errors.New("package kind must be portable or installer")
 	}
-	data, err := c.read(ctx, "https://api.github.com/repos/"+c.Repository+"/releases/tags/"+url.PathEscape(tag), 4<<20)
+	data, err := c.read(ctx, c.apiBase+"/repos/"+c.Repository+"/releases/tags/"+url.PathEscape(tag), 4<<20)
 	if err != nil {
 		return result, err
 	}

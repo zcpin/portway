@@ -4,9 +4,14 @@ import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../providers.dart';
 import 'daemon_launcher.dart';
+import 'update_settings.dart';
 
-final updateServiceProvider = Provider<UpdateService>((ref) => UpdateService());
+final updateServiceProvider = Provider<UpdateService>((ref) {
+  final settings = ref.watch(updateSettingsProvider).valueOrNull ?? const UpdateSettings();
+  return UpdateService(settings: settings);
+});
 
 typedef UpdateCommand =
     Future<Map<String, dynamic>> Function(
@@ -16,12 +21,13 @@ typedef UpdateCommand =
     });
 
 class UpdateInfo {
-  final String version, repository, platform, arch, root, reason;
+  final String version, repository, apiBase, platform, arch, root, reason;
   final bool portable;
   final Map<String, dynamic>? lastResult;
   UpdateInfo.fromJson(Map<String, dynamic> json)
     : version = json['version'] as String,
       repository = json['repository'] as String,
+      apiBase = json['api_base'] as String? ?? '',
       platform = json['os'] as String,
       arch = json['arch'] as String,
       root = json['installation']['root'] as String,
@@ -62,24 +68,39 @@ class UpdateDownload {
 /// Uses the local bundled executable, independently of the selected daemon.
 /// No shell is involved and no daemon token is sent to GitHub or a child process.
 class UpdateService {
-  UpdateService({UpdateCommand? command}) : _command = command ?? _run;
-  final UpdateCommand _command;
+  UpdateService({UpdateCommand? command, UpdateSettings? settings})
+      : _settings = settings ?? const UpdateSettings() {
+    _command = command ?? _run;
+  }
+  late final UpdateCommand _command;
+  final UpdateSettings _settings;
+
+  List<String> _withSource(List<String> arguments) => [
+        ...arguments,
+        '-repository',
+        _settings.repository,
+        if (_settings.apiBase.isNotEmpty) ...['-api-base', _settings.apiBase],
+      ];
 
   Future<UpdateInfo> info() async =>
-      UpdateInfo.fromJson(await _command(['info']));
+      UpdateInfo.fromJson(await _command(_withSource(['info'])));
 
   Future<UpdateCheck> check(String channel) async =>
-      UpdateCheck.fromJson(await _command(['check', '-channel', channel]));
+      UpdateCheck.fromJson(
+          await _command(_withSource(['check', '-channel', channel])));
 
   Future<UpdateDownload> download(String version, String kind) async =>
       UpdateDownload.fromJson(
-        await _command([
-          'download',
-          '-tag',
-          version,
-          '-kind',
-          kind,
-        ], timeout: const Duration(minutes: 12)),
+        await _command(
+          _withSource([
+            'download',
+            '-tag',
+            version,
+            '-kind',
+            kind,
+          ]),
+          timeout: const Duration(minutes: 12),
+        ),
       );
 
   Future<void> install(
@@ -118,6 +139,31 @@ class UpdateService {
     }
   }
 
+  /// 安装版一键升级：启动独立助手等待本客户端退出后静默运行安装包。
+  Future<void> installInstaller(
+    UpdateDownload download,
+    Future<void> Function() quit,
+  ) async {
+    if (download.kind != 'installer') {
+      throw StateError('仅安装包支持此升级方式');
+    }
+    await DaemonLauncher.pauseForUpdate();
+    try {
+      await _command(_withSource([
+        'launch-installer',
+        '-path',
+        download.path,
+        '-pid',
+        '$pid',
+        '-root',
+        File(Platform.resolvedExecutable).parent.path,
+      ]));
+      await quit();
+    } finally {
+      DaemonLauncher.resumeAfterUpdate();
+    }
+  }
+
   Future<void> showDownload(UpdateDownload download) async {
     final directory = File(download.path).parent.path;
     final command = Platform.isWindows
@@ -128,14 +174,17 @@ class UpdateService {
     await Process.start(command, [directory], mode: ProcessStartMode.detached);
   }
 
-  static Future<Map<String, dynamic>> _run(
+  Future<Map<String, dynamic>> _run(
     List<String> arguments, {
     Map<String, dynamic>? input,
     Duration timeout = const Duration(minutes: 3),
   }) async {
-    final executable = DaemonLauncher.bundledDaemonPath;
+    final executable = _settings.toolPath.isNotEmpty
+        ? _settings.toolPath
+        : DaemonLauncher.bundledDaemonPath;
     if (executable == null) {
-      throw StateError('未找到随客户端附带的更新工具，请使用完整发布包。');
+      throw StateError('未找到更新工具 portway-daemon，请使用完整发布包，'
+          '或在设置中指定更新工具路径（开发时可先执行 go build ./cmd/portway-daemon）。');
     }
     final process = await Process.start(executable, ['update', ...arguments]);
     final stdout = process.stdout.transform(utf8.decoder).join();

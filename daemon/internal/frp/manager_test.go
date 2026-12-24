@@ -1,9 +1,35 @@
 package frp
 
 import (
+	"os"
+	"strings"
 	"testing"
 	"time"
 )
+
+// 隔离宿主机的代理环境变量：frp 会自动读取 http_proxy 来连接服务器，
+// 若宿主机启用了系统代理，指向 127.0.0.1 的测试连接也会被转发并返回 502。
+// 按 os.Environ 的原始变量名保存与恢复，避免 Windows 下大小写不敏感导致恢复错乱。
+func TestMain(m *testing.M) {
+	type envVar struct{ key, value string }
+	var saved []envVar
+	for _, entry := range os.Environ() {
+		key, value, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		switch strings.ToLower(key) {
+		case "http_proxy", "https_proxy", "all_proxy":
+			saved = append(saved, envVar{key, value})
+			_ = os.Unsetenv(key)
+		}
+	}
+	code := m.Run()
+	for _, v := range saved {
+		_ = os.Setenv(v.key, v.value)
+	}
+	os.Exit(code)
+}
 
 // newTestManager 创建一个指向本机空闲端口的客户端配置：
 // 连接一定失败，但实例应当保持运行并重试，这正是界面需要的语义。
@@ -211,11 +237,19 @@ func TestManagerUpdate(t *testing.T) {
 	}
 	defer mgr.StopClient("prod")
 
-	startedAt := func() string {
-		info, _ := mgr.Info("prod")
-		return info.StartedAt
+	// 用实例的纳秒级启动时间判断重启，避免 Info().StartedAt 的秒级精度
+	// 掩盖"同一秒内被重启"的问题。
+	startedAt := func() time.Time {
+		instance := mgr.instance("prod")
+		if instance == nil {
+			t.Fatal("实例不应消失")
+		}
+		return instance.StartedAt()
 	}
 	before := startedAt()
+	if info, _ := mgr.Info("prod"); info.StartedAt == "" {
+		t.Error("运行中的客户端应带有启动时间")
+	}
 
 	// 原样保存：不应该重启
 	if err := mgr.Update("prod", ClientPayload{
@@ -223,8 +257,9 @@ func TestManagerUpdate(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
-	if got := startedAt(); got != before {
-		t.Errorf("配置未变化时不应重启（%s → %s）", before, got)
+	if got := startedAt(); !got.Equal(before) {
+		t.Errorf("配置未变化时不应重启（%s → %s）",
+			before.Format(time.RFC3339Nano), got.Format(time.RFC3339Nano))
 	}
 
 	// 改服务器端口：应当重启
@@ -232,6 +267,9 @@ func TestManagerUpdate(t *testing.T) {
 		ServerAddr: "127.0.0.1", ServerPort: 2, AuthMethod: AuthToken, AuthToken: "secret",
 	}); err != nil {
 		t.Fatalf("Update: %v", err)
+	}
+	if got := startedAt(); got.Equal(before) {
+		t.Error("配置变化后应重启，但实例未变")
 	}
 	if info, _ := mgr.Info("prod"); info.ServerPort != 2 {
 		t.Errorf("服务器端口未更新: %+v", info)

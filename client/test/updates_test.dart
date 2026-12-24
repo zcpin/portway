@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:portway/pages/update_panel.dart';
 import 'package:portway/providers.dart';
+import 'package:portway/services/update_settings.dart';
 import 'package:portway/services/updates.dart';
 import 'package:portway/services/workspaces.dart';
 
@@ -19,7 +20,9 @@ class _Updates extends UpdateService {
   bool portable = true;
   bool downloadFails = false;
   int installs = 0;
+  int installerInstalls = 0;
   final channels = <String>[];
+  final downloadKinds = <String>[];
 
   @override
   Future<UpdateInfo> info() async => UpdateInfo.fromJson({
@@ -51,6 +54,7 @@ class _Updates extends UpdateService {
 
   @override
   Future<UpdateDownload> download(String version, String kind) async {
+    downloadKinds.add(kind);
     if (downloadFails) throw StateError('SHA256 mismatch');
     return UpdateDownload.fromJson({
       'path': r'C:\cache\package.zip',
@@ -68,6 +72,15 @@ class _Updates extends UpdateService {
     Future<void> Function() quit,
   ) async {
     installs++;
+    await quit();
+  }
+
+  @override
+  Future<void> installInstaller(
+    UpdateDownload download,
+    Future<void> Function() quit,
+  ) async {
+    installerInstalls++;
     await quit();
   }
 }
@@ -207,6 +220,126 @@ void main() {
     );
     expect(calls, ['prepare', 'launch']);
     expect(await File(cancelPath).readAsString(), 'cancel');
+  });
+
+  testWidgets('安装版一键升级下载安装包并静默安装', (tester) async {
+    final service = _Updates()..portable = false;
+    var quits = 0;
+    await _show(
+      tester,
+      service,
+      quit: () async {
+        quits++;
+      },
+    );
+    await tester.tap(find.text('检查更新'));
+    await tester.pumpAndSettle();
+    expect(find.text('一键升级至 v2.0.0'), findsOneWidget);
+    await tester.tap(find.text('一键升级至 v2.0.0'));
+    await tester.pumpAndSettle();
+    expect(service.downloadKinds, ['installer']);
+    expect(service.installerInstalls, 1);
+    expect(service.installs, 0);
+    expect(quits, 1);
+  });
+
+  testWidgets('安装版手动运行安装程序显示对应确认提示', (tester) async {
+    final service = _Updates()..portable = false;
+    var quits = 0;
+    await _show(
+      tester,
+      service,
+      quit: () async {
+        quits++;
+      },
+    );
+    await tester.tap(find.text('检查更新'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('下载并校验安装包'));
+    await tester.pumpAndSettle();
+    expect(find.text('运行安装程序升级'), findsOneWidget);
+    await tester.tap(find.text('运行安装程序升级'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('静默运行安装包'), findsOneWidget);
+    expect(find.textContaining('便携版旧程序会完整备份'), findsNothing);
+    await tester.tap(find.text('退出并升级'));
+    await tester.pumpAndSettle();
+    expect(service.downloadKinds, ['installer']);
+    expect(service.installerInstalls, 1);
+    expect(quits, 1);
+  });
+
+  test('安装版助手透传来源参数与 PID，并调用退出回调', () async {
+    final calls = <List<String>>[];
+    var quits = 0;
+    final service = UpdateService(
+      settings: const UpdateSettings(
+        repository: 'me/fork',
+        apiBase: 'https://mirror.example',
+      ).normalize(),
+      command: (args, {input, timeout = const Duration(minutes: 3)}) async {
+        calls.add(args);
+        return {'ready': true};
+      },
+    );
+    final download = await _Updates().download('v2.0.0', 'installer');
+    await service.installInstaller(download, () async {
+      quits++;
+    });
+    expect(calls, [
+      [
+        'launch-installer',
+        '-path',
+        download.path,
+        '-pid',
+        '$pid',
+        '-root',
+        File(Platform.resolvedExecutable).parent.path,
+        '-repository',
+        'me/fork',
+        '-api-base',
+        'https://mirror.example',
+      ],
+    ]);
+    expect(quits, 1);
+  });
+
+  test('更新设置校验仓库与镜像，并向更新工具透传来源参数', () async {
+    expect(() => const UpdateSettings(repository: 'bad/repo/name').normalize(),
+        throwsA(isA<FormatException>()));
+    expect(() => const UpdateSettings(apiBase: 'https://mirror.example/api').normalize(),
+        throwsA(isA<FormatException>()));
+    final settings = const UpdateSettings(
+      repository: 'me/fork',
+      apiBase: 'https://mirror.example',
+    ).normalize();
+    final calls = <List<String>>[];
+    final service = UpdateService(
+      settings: settings,
+      command: (args, {input, timeout = const Duration(minutes: 3)}) async {
+        calls.add(args);
+        return {
+          'version': 'v1.0.0',
+          'repository': 'me/fork',
+          'os': 'windows',
+          'arch': 'amd64',
+          'installation': {'root': 'C:\\portable', 'portable': true, 'reason': ''},
+          'available': true,
+          'current_known': true,
+          'release': {'version': 'v2.0.0', 'url': 'https://github.com/me/fork/releases/tag/v2.0.0'},
+          'path': r'C:\cache\pkg.zip',
+          'sha256': 'a' * 64,
+          'kind': 'portable',
+        };
+      },
+    );
+    await service.info();
+    await service.check('stable');
+    await service.download('v2.0.0', 'portable');
+    expect(calls.length, 3);
+    for (final call in calls) {
+      expect(call, containsAll(['-repository', 'me/fork', '-api-base', 'https://mirror.example']));
+    }
   });
 
   test('启动确认只连接回环地址并发送一次随机令牌', () async {

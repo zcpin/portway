@@ -15,6 +15,7 @@ import (
 type Info struct {
 	Version      string       `json:"version"`
 	Repository   string       `json:"repository"`
+	APIBase      string       `json:"api_base,omitempty"`
 	OS           string       `json:"os"`
 	Arch         string       `json:"arch"`
 	Installation Installation `json:"installation"`
@@ -23,15 +24,19 @@ type Info struct {
 
 func Run(args []string, version, repository string, input io.Reader, output io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: update info|check|download|prepare|launch|apply [flags]")
+		return errors.New("usage: update info|check|download|prepare|launch|apply|launch-installer|apply-installer [flags]")
 	}
 	fs := flag.NewFlagSet("update "+args[0], flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	repo := fs.String("repository", repository, "GitHub owner/repository")
+	apiBase := fs.String("api-base", "", "GitHub API mirror base URL (https)")
 	channel := fs.String("channel", "stable", "stable or prerelease")
 	tag := fs.String("tag", "", "release tag")
 	kind := fs.String("kind", "portable", "portable or installer")
 	plan := fs.String("plan", "", "prepared upgrade plan")
+	installerPath := fs.String("path", "", "downloaded installer package")
+	installRoot := fs.String("root", "", "installation directory")
+	clientPID := fs.Int("pid", 0, "client process ID")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -51,7 +56,7 @@ func Run(args []string, version, repository string, input io.Reader, output io.W
 	if err != nil {
 		return err
 	}
-	client, err := NewReleaseClient(*repo, runtime.GOOS, runtime.GOARCH)
+	client, err := NewReleaseClientWithOptions(*repo, runtime.GOOS, runtime.GOARCH, *apiBase)
 	if err != nil {
 		return err
 	}
@@ -60,7 +65,7 @@ func Run(args []string, version, repository string, input io.Reader, output io.W
 	var result any
 	switch args[0] {
 	case "info":
-		info := Info{Version: version, Repository: *repo, OS: runtime.GOOS, Arch: runtime.GOARCH, Installation: inspectInstallation(executable, version, *repo, runtime.GOOS, runtime.GOARCH)}
+		info := Info{Version: version, Repository: *repo, APIBase: *apiBase, OS: runtime.GOOS, Arch: runtime.GOARCH, Installation: inspectInstallation(executable, version, *repo, runtime.GOOS, runtime.GOARCH)}
 		var last ApplyResult
 		if readJSONFile(filepath.Join(cache, "last-result.json"), &last) == nil {
 			info.LastResult = &last
@@ -96,6 +101,11 @@ func Run(args []string, version, repository string, input io.Reader, output io.W
 		result = map[string]bool{"ready": err == nil}
 	case "apply":
 		return ApplyFile(*plan)
+	case "launch-installer":
+		err = LaunchInstallerWithRoot(executable, cache, *installerPath, *installRoot, *clientPID)
+		result = map[string]bool{"ready": err == nil}
+	case "apply-installer":
+		return ApplyInstallerWithRoot(*installerPath, *clientPID, *installRoot)
 	default:
 		return errors.New("unknown update command")
 	}

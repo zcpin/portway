@@ -15,6 +15,7 @@ import 'services/recovery_alerts.dart';
 import 'services/settings_store.dart';
 import 'services/tray.dart';
 import 'services/tunnel_engine.dart';
+import 'services/update_controller.dart';
 import 'services/updates.dart';
 import 'pages/about_page.dart';
 import 'pages/connections_page.dart';
@@ -165,9 +166,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WindowListener {
     // 提前加载本地偏好（关闭动作），首次关闭窗口前确保可用
     SettingsStore.instance.load();
 
-    // 首帧后再拉历史日志，避免拖慢启动
+    // 首帧后再拉历史日志与检查更新，避免拖慢启动
     WidgetsBinding.instance.addPostFrameCallback((_) {
       ref.read(logsProvider.notifier).loadHistory();
+      ref.read(updateControllerProvider.notifier).autoCheck(onQuit: _quit);
     });
   }
 
@@ -331,6 +333,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WindowListener {
             child: Column(
               children: [
                 _ConnectionBanner(state: connection),
+                _UpdateBanner(onQuit: _quit),
                 const WorkspaceSwitcher(),
                 Expanded(
                   child: connection.when(
@@ -566,6 +569,56 @@ class _DaemonMissing extends ConsumerWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// 启动自动检查发现新版本时显示的升级横幅。
+class _UpdateBanner extends ConsumerWidget {
+  const _UpdateBanner({required this.onQuit});
+  final Future<void> Function() onQuit;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final state = ref.watch(updateControllerProvider);
+    if (!state.hasUpgradeBanner && state.busy == null) {
+      return const SizedBox.shrink();
+    }
+    final theme = Theme.of(context);
+    final color = theme.colorScheme.primary;
+    final version = state.check?.version ?? '';
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+      color: color.withValues(alpha: 0.10),
+      child: Row(
+        children: [
+          Icon(Icons.new_releases_outlined, size: 18, color: color),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              state.busy != null && state.hasUpgradeBanner
+                  ? '${state.busy}…'
+                  : '发现新版本 $version，可从 GitHub 直接升级。',
+              style: theme.textTheme.bodySmall?.copyWith(color: color),
+            ),
+          ),
+          if (state.hasUpgradeBanner && state.busy == null) ...[
+            TextButton(
+              onPressed: () => ref.read(updateControllerProvider.notifier).dismiss(),
+              child: const Text('忽略此版本'),
+            ),
+            const SizedBox(width: 8),
+            FilledButton.icon(
+              onPressed: () => ref
+                  .read(updateControllerProvider.notifier)
+                  .oneClickUpgrade(onQuit: onQuit),
+              icon: const Icon(Icons.system_update_alt, size: 16),
+              label: const Text('一键升级'),
+            ),
+          ],
+        ],
       ),
     );
   }
