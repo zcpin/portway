@@ -18,11 +18,12 @@ $prereleaseIdentifier = '(?:0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)'
 $semver = "(?<build_name>$numericIdentifier\.$numericIdentifier\.$numericIdentifier)(?:-(?<prerelease>$prereleaseIdentifier(?:\.$prereleaseIdentifier)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
 
 if ($RefType -eq 'tag') {
-    $versionMatch = [regex]::Match($RefName, "^v(?<version>$semver)$")
+    $versionMatch = [regex]::Match($RefName, "^v$semver$")
     if (-not $versionMatch.Success) {
         throw "Release tag must be v<semver>, for example v1.2.3 or v1.2.3-rc.1: $RefName"
     }
-    $version = $versionMatch.Groups['version'].Value
+    # The updater matches asset names and portable manifests to the full tag.
+    $version = $RefName
 } else {
     $pubspec = Get-Content -LiteralPath $PubspecPath -Raw -Encoding UTF8
     $versionMatch = [regex]::Match($pubspec, "(?m)^version:[\t ]*$semver[\t ]*\r?$")

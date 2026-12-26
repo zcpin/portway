@@ -343,7 +343,7 @@ func ApplyFile(planPath string) error {
 					return err
 				}
 			}
-			return os.Rename(from, to)
+			return renameBundle(from, to)
 		},
 		start: func(root string, expected manifest) error {
 			releaseUsage()

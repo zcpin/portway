@@ -93,6 +93,10 @@ func TestCheckChannelsAndPlatforms(t *testing.T) {
 			if (result.Release.Portable != nil) != supported {
 				t.Fatalf("wrong platform asset: %+v", result.Release)
 			}
+			result, err = c.Check(context.Background(), "1.10.0", "stable")
+			if err != nil || !result.CurrentKnown || result.Available {
+				t.Fatalf("same version must not trigger an update: %+v, %v", result, err)
+			}
 			result, err = c.Check(context.Background(), "v3.0.0+local", "prerelease")
 			if err != nil || result.Release.Version != "v3.0.0" || result.Available {
 				t.Fatalf("prerelease selection: %+v, %v", result, err)

@@ -93,35 +93,17 @@ jobs:
         shell: cmd
         run: scripts\build_windows.bat "%VERSION%" "%BUILD_NAME%" "%BUILD_NUMBER%"
 
-      - name: Verify artifacts
+      - name: Verify packaged versions and generate checksums
         shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          foreach ($f in @("dist\portway-setup-$env:VERSION.exe", "dist\portway-portable-$env:VERSION.zip")) {
-            if (-not (Test-Path $f)) { Write-Error "Missing artifact: $f"; exit 1 }
-          }
-          $bundle = 'client\build\windows\x64\runner\Release'
-          $daemonVersion = & "$bundle\portway-daemon.exe" -version
-          if ($LASTEXITCODE -ne 0 -or $daemonVersion -cne $env:VERSION) { throw 'Daemon version mismatch' }
-          $clientVersion = (Get-Item "$bundle\portway.exe").VersionInfo
-          $actual = '{0}.{1}.{2}.{3}' -f $clientVersion.FileMajorPart, $clientVersion.FileMinorPart, $clientVersion.FileBuildPart, $clientVersion.FilePrivatePart
-          if ($actual -cne "$env:BUILD_NAME.$env:BUILD_NUMBER") { throw "Client version mismatch: $actual" }
-
-      - name: Generate checksums
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          Get-FileHash "dist\portway-setup-$env:VERSION.exe", "dist\portway-portable-$env:VERSION.zip" -Algorithm SHA256 |
-            ForEach-Object { "{0}  {1}" -f $_.Hash.ToLower(), [IO.Path]::GetFileName($_.Path) } |
-            Out-File -Encoding ascii "dist\SHA256SUMS-windows"
+        run: ./scripts/verify_windows_release.ps1 -Version $env:VERSION -BuildName $env:BUILD_NAME -BuildNumber $env:BUILD_NUMBER
 
       - uses: actions/upload-artifact@v4
         with:
           name: portway-windows-${{ env.VERSION }}
           if-no-files-found: error
           path: |
-            dist/*.exe
-            dist/*.zip
+            dist/portway-setup-${{ env.VERSION }}.exe
+            dist/portway-portable-${{ env.VERSION }}.zip
             dist/SHA256SUMS-windows
 
   linux:

@@ -186,6 +186,14 @@ func (w *archiveWriter) add(name string, mode fs.FileMode, size int64, body io.R
 }
 
 func (w *archiveWriter) finishLinks() error {
+	if len(w.links) == 0 {
+		return nil
+	}
+	// Compare resolved paths on both sides (e.g. /var -> /private/var on macOS).
+	root, err := filepath.EvalSymlinks(w.root)
+	if err != nil {
+		return err
+	}
 	for name, target := range w.links {
 		for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
 			if _, exists := w.links[parent]; exists {
@@ -202,7 +210,7 @@ func (w *archiveWriter) finishLinks() error {
 	}
 	for name := range w.links {
 		resolved, err := filepath.EvalSymlinks(filepath.Join(w.root, filepath.FromSlash(name)))
-		if err != nil || !within(w.root, resolved) {
+		if err != nil || !within(root, resolved) {
 			return fmt.Errorf("archive contains a dangling, cyclic, or escaping symlink: %s", name)
 		}
 	}

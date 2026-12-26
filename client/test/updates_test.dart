@@ -5,11 +5,19 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:portway/pages/settings_page.dart';
 import 'package:portway/pages/update_panel.dart';
 import 'package:portway/providers.dart';
 import 'package:portway/services/update_settings.dart';
 import 'package:portway/services/updates.dart';
+import 'package:portway/services/webdav_sync/models.dart';
+import 'package:portway/services/webdav_sync/providers.dart';
 import 'package:portway/services/workspaces.dart';
+
+class _WebDavSettings extends WebDavSettingsNotifier {
+  @override
+  Future<WebDavSettings> build() async => const WebDavSettings();
+}
 
 class _Workspaces extends WorkspacesNotifier {
   @override
@@ -128,6 +136,27 @@ Future<void> _download(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('未连接 daemon 时仍能在设置页检查更新并找到 WebDAV 配置', (tester) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          clientProvider.overrideWith((ref) async => null),
+          workspacesProvider.overrideWith(_Workspaces.new),
+          updateServiceProvider.overrideWithValue(_Updates()),
+          webDavSettingsProvider.overrideWith(_WebDavSettings.new),
+        ],
+        child: const MaterialApp(home: Scaffold(body: SettingsPage())),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('检查更新'), findsOneWidget);
+    expect(find.text('WebDAV 数据同步'), findsOneWidget);
+    final address = find.widgetWithText(TextField, 'WebDAV 服务器地址');
+    await tester.ensureVisible(address);
+    await tester.pumpAndSettle();
+    expect(address.hitTestable(), findsOneWidget);
+  });
+
   testWidgets('检查渠道独立于选中实例，切换渠道清除旧下载', (tester) async {
     final service = _Updates();
     await _show(tester, service);

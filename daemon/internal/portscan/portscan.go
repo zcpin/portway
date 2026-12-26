@@ -8,6 +8,7 @@
 package portscan
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"sort"
@@ -504,7 +505,12 @@ func Kill(pid int, name string, force bool) KillResult {
 		return result
 	}
 	if err := killProcess(pid, force); err != nil {
-		result.Code = classifyKillError(err)
+		var classified *KillError
+		if errors.As(err, &classified) {
+			result.Code = classified.Code
+		} else {
+			result.Code = classifyKillError(err)
+		}
 		result.Error = err.Error()
 		return result
 	}

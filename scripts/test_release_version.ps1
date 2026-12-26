@@ -8,10 +8,10 @@ $pubspecPath = Join-Path $testDirectory 'pubspec.yaml'
 [IO.File]::WriteAllText($pubspecPath, "name: version_fixture`nversion: 0.8.4-dev.1+9`n", $utf8)
 
 $cases = @(
-    @{ Type = 'tag'; Name = 'v1.2.3'; Version = '1.2.3'; BuildName = '1.2.3'; Prerelease = 'false' },
-    @{ Type = 'tag'; Name = 'v1.2.3+build-rc.1'; Version = '1.2.3+build-rc.1'; BuildName = '1.2.3'; Prerelease = 'false' },
-    @{ Type = 'tag'; Name = 'v1.2.3-beta'; Version = '1.2.3-beta'; BuildName = '1.2.3'; Prerelease = 'true' },
-    @{ Type = 'tag'; Name = 'v2.0.0-rc.1+build.8'; Version = '2.0.0-rc.1+build.8'; BuildName = '2.0.0'; Prerelease = 'true' },
+    @{ Type = 'tag'; Name = 'v1.2.3'; Version = 'v1.2.3'; BuildName = '1.2.3'; Prerelease = 'false' },
+    @{ Type = 'tag'; Name = 'v1.2.3+build-rc.1'; Version = 'v1.2.3+build-rc.1'; BuildName = '1.2.3'; Prerelease = 'false' },
+    @{ Type = 'tag'; Name = 'v1.2.3-beta'; Version = 'v1.2.3-beta'; BuildName = '1.2.3'; Prerelease = 'true' },
+    @{ Type = 'tag'; Name = 'v2.0.0-rc.1+build.8'; Version = 'v2.0.0-rc.1+build.8'; BuildName = '2.0.0'; Prerelease = 'true' },
     @{ Type = 'branch'; Name = 'main'; Version = 'ci-42'; BuildName = '0.8.4'; Prerelease = 'false' },
     @{ Type = 'branch'; Name = 'feature/release'; Version = 'ci-42'; BuildName = '0.8.4'; Prerelease = 'false' },
     @{ Type = 'branch'; Name = 'v-next'; Version = 'ci-42'; BuildName = '0.8.4'; Prerelease = 'false' }

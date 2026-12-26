@@ -621,7 +621,7 @@ scripts/build_windows.bat [版本号]
 （同目录是客户端加载引擎的前提）→ `go build` daemon 并拷入同一目录（回退引擎，同时供
 `mark-portable` 使用）→ 复制示例配置 → Inno Setup 打包 → 压缩便携 zip。
 
-版本参数同时写入客户端、引擎动态库、daemon 和安装包。本地构建默认使用构建号 `1`；
+省略版本号时，脚本从 `client/pubspec.yaml` 读取版本。传入 `1.2.3` 或 `v1.2.3` 均生成带 `v1.2.3` 的文件名、引擎版本、daemon 版本与便携版清单。客户端和安装包的数字版本为 `1.2.3`，本地构建默认使用构建号 `1`；
 CI 通过额外的 `[build-name] [build-number]` 参数传入数字版本及运行序号。缺少 Inno Setup 时
 只跳过安装包，仍然生成便携 ZIP。
 
@@ -646,6 +646,12 @@ git push origin v1.2.3
 ```
 
 发布构建先复用 CI，通过 Go、Flutter 和发布脚本检查后再打包。CI 与发布使用固定的 Flutter `3.44.9`。
+
+发布附件必须由对应标签的源码重新构建。更新器按完整标签查找文件，并核对便携版清单和程序版本。手动发布 Windows 包时，在仓库根目录执行以下命令校验安装包和 ZIP，校验通过后会生成 `dist/SHA256SUMS-windows`。
+
+```powershell
+pwsh -NoProfile -File ./scripts/verify_windows_release.ps1 -Version v1.2.3 -BuildName 1.2.3 -BuildNumber 1
+```
 
 标签必须是 `v` 开头的语义版本（例如 `v1.2.3` 或 `v1.2.3-rc.1`）。手动从分支构建时，产物版本为 `ci-<运行序号>`，客户端数字版本取自 `client/pubspec.yaml`；标签构建则取标签中的数字版本。客户端与安装包的构建号统一使用 GitHub Actions 运行序号。
 

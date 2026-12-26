@@ -17,6 +17,10 @@ func hideChild(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 }
 
+func renameBundle(from, to string) error {
+	return os.Rename(from, to)
+}
+
 func processAlive(pid int) bool {
 	return pid > 0 && unix.Kill(pid, 0) != unix.ESRCH
 }

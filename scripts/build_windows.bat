@@ -28,9 +28,11 @@ rem ============================================================
 cd /d "%~dp0.."
 
 set "APP_VERSION=%~1"
-if "%APP_VERSION%"=="" set "APP_VERSION=1.0.0"
+if not defined APP_VERSION for /f "tokens=2" %%V in ('findstr /b "version:" client\pubspec.yaml') do for /f "delims=+" %%S in ("%%V") do set "APP_VERSION=%%S"
+if not defined APP_VERSION exit /b 1
+if not "%APP_VERSION:~0,3%"=="ci-" if not "%APP_VERSION:~0,1%"=="v" set "APP_VERSION=v%APP_VERSION%"
 set "BUILD_NAME=%~2"
-if "%BUILD_NAME%"=="" for /f "tokens=1 delims=-+" %%V in ("%APP_VERSION%") do set "BUILD_NAME=%%V"
+if not defined BUILD_NAME for /f "tokens=1 delims=-+" %%V in ("%APP_VERSION:~1%") do set "BUILD_NAME=%%V"
 set "BUILD_NUMBER=%~3"
 if "%BUILD_NUMBER%"=="" set "BUILD_NUMBER=1"
 set "RELEASE_REPOSITORY=%GITHUB_REPOSITORY%"
@@ -79,7 +81,8 @@ if not defined ISCC (
 :pack_portable
 echo [6/6] Packing portable zip...
 if not exist "dist" mkdir "dist"
-powershell -NoProfile -Command "$ErrorActionPreference = 'Stop'; Compress-Archive -Path '%RELEASE_DIR%\*' -DestinationPath 'dist\portway-portable-%APP_VERSION%.zip' -Force" || exit /b 1
+rem Windows PowerShell Compress-Archive writes backslashes, rejected by the updater.
+tar.exe -a -cf "dist\portway-portable-%APP_VERSION%.zip" -C "%RELEASE_DIR%" . || exit /b 1
 
 echo.
 echo Done!

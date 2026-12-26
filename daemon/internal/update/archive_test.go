@@ -68,11 +68,17 @@ func TestArchiveRejectsTraversalAndAmbiguity(t *testing.T) {
 }
 
 func TestArchivePreservesFilesAndInternalLinks(t *testing.T) {
+	parent := t.TempDir()
 	entries := []zipEntry{{"portway.app/Contents/MacOS/client", "binary", 0755}}
 	if runtime.GOOS != "windows" {
+		alias := filepath.Join(t.TempDir(), "alias")
+		if err := os.Symlink(parent, alias); err != nil {
+			t.Fatal(err)
+		}
+		parent = alias
 		entries = append(entries, zipEntry{"portway.app/Contents/current", "MacOS", fs.ModeSymlink | 0777})
 	}
-	dir := filepath.Join(t.TempDir(), "extracted")
+	dir := filepath.Join(parent, "extracted")
 	if err := extractArchive(makeZip(t, entries...), dir, "darwin"); err != nil {
 		t.Fatal(err)
 	}
